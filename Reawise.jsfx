@@ -1,6 +1,7 @@
 desc: REAWISE
 // Author: DR4
-// Version: 1.8.1
+// Version: 1.9
+tags: MIDI
 options:no_meter
 
 in_pin:none
@@ -2233,8 +2234,6 @@ function draw_midi_meter_segment(cx, cy, cw, ch, lit) (
     gfx_g = min(1.0, seg_g * 1.35 + 0.15);
     gfx_b = min(1.0, seg_b * 1.35 + 0.15);
     gfx_line(cx + 1, cy, cx + cw - 2, cy);
-    gfx_r = seg_r * 0.55; gfx_g = seg_g * 0.55; gfx_b = seg_b * 0.55;
-    gfx_line(cx + 1, cy + ch - 1, cx + cw - 2, cy + ch - 1);
   ) : (
     gfx_r = 16 / 255.0; gfx_g = 20 / 255.0; gfx_b = 26 / 255.0;
     fill_roundrect(cx, cy, cw, ch, W(1));
@@ -3769,6 +3768,16 @@ b_is_playing ? (
         );
       );
 
+      // Compute the next step's actual position for gate and ratchet compensation.
+      // Playback mode matters: the following pattern step is not always index + 1.
+      b_next_step = get_track_play_step(b_st + 1, b_len, b_pm, b_tr);
+      b_next_offset = b_tr * 64 + b_next_step;
+      b_next_timing = 18000[b_next_offset];
+      b_lfo_dst == 10 ? ( b_next_timing = min(50, max(-50, floor(b_next_timing + b_lfo_mod * 50.0 + 0.5))); );
+      b_next_sw_offset = (b_next_step % 2 == 1 && b_eff_sw != 0) ? ((b_eff_sw / 100.0) * b_step_beat_dur * 0.5) : 0.0;
+      b_next_sound_beat = (b_st + 1) * b_step_beat_dur + b_next_sw_offset + (b_next_timing / 100.0) * b_step_beat_dur * 0.5;
+      b_trigger_gap = b_next_sound_beat - b_st_sound_beat;
+
       (b_st_sound_beat < b_rel_end_beat) ? (
         (b_st_sound_beat >= (b_rel_start_beat - 0.001) || b_st == floor((b_cur_beat + 0.0001) / b_step_beat_dur)) ? (
           b_target_sample = floor((b_st_sound_beat - b_rel_start_beat) * b_samples_per_beat);
@@ -3817,6 +3826,13 @@ b_is_playing ? (
                   b_step_gate_idx < 68 ? (
                     b_gate_dur = max(0.005 * b_step_beat_dur, b_gate_dur * eff_gate_mult);
                   );
+                );
+
+                // Limit finite gates when micro-timing compresses the interval.
+                // Apply this after gate LFO modulation so it cannot undo the limit.
+                b_step_gate_idx < 68 && (b_step_timing != 0 || b_next_timing != 0) && b_trigger_gap < b_step_beat_dur ? (
+                  avail_gate = max(0.01 * b_step_beat_dur, b_trigger_gap - 0.015 * b_step_beat_dur);
+                  b_gate_dur = min(b_gate_dur, avail_gate);
                 );
 
                 // ---- LEGATO (LEG) handling + choke of previous notes ----
@@ -3922,7 +3938,12 @@ b_is_playing ? (
                     sub_on_beat = b_st_sound_beat + r_i * b_sub_dur;
                     sub_g_dur = min(b_sub_dur * 0.85, max(0.005, b_gate_dur / b_ratchet));
                     sub_off_beat = sub_on_beat + sub_g_dur;
+                    // Do not leave a ratchet note-off after the following trigger.
+                    b_step_gate_idx < 68 && (b_step_timing != 0 || b_next_timing != 0) && b_trigger_gap < b_step_beat_dur ? (
+                      sub_off_beat = min(sub_off_beat, b_next_sound_beat - 0.015 * b_step_beat_dur);
+                    );
 
+                    (sub_off_beat > sub_on_beat) ? (
                     (sub_on_beat < b_rel_end_beat) ? (
                       (sub_on_beat >= b_rel_start_beat) ? (
                         sub_on_samp = floor((sub_on_beat - b_rel_start_beat) * b_samples_per_beat);
@@ -3950,6 +3971,7 @@ b_is_playing ? (
                       queue_add(1, b_pitch, b_ch, b_step_vel, b_step_pan, b_tr, sub_on_beat, sub_off_beat);
                     );
 
+                    );
                     r_i += 1;
                   );
                 );
@@ -4861,8 +4883,8 @@ py_pats_top = bot_bar_y + floor((bot_bar_h - total_pats_h) * 0.5);
 
 total_pats_w = 8 * pw_pat + 7 * pgap_x;
 bx_pats_area = pm_right_edge - total_pats_w;
-// CHAIN button starts at Density meter (X(787)) and extends to pattern pads
-bx_chain_btn = X(787);
+// Align the visible left edge with the Volume/Density meter.
+bx_chain_btn = X(787) - 2;
 bh_chain_btn = H(24);
 by_chain_btn = bot_bar_y + floor((bot_bar_h - bh_chain_btn) * 0.5);
 chain_gap_x = max(4, floor(8 * sx + 0.5));
@@ -6345,6 +6367,7 @@ function draw_track_slots(slot_tr, slot_ry, draw_slot_a, draw_slot_b) (
   bar_h = H(24);
   fill_h = slot_a_val > 0 ? max(floor(2 * sy), floor(bar_h * ch_pct)) : 0;
 
+  // Dark background for the unfilled portion.
   gfx_r = 28 / 255.0; gfx_g = 28 / 255.0; gfx_b = 28 / 255.0;
   gfx_rect(X(chance_x), Y(slot_ry + 6), W(3), bar_h);
 
@@ -6375,7 +6398,7 @@ function draw_track_slots(slot_tr, slot_ry, draw_slot_a, draw_slot_b) (
   b_mid_x = bx_sw + floor(bw_sw * 0.5);
   b_half_w = b_mid_x - bx_sw;
 
-  // Background track (dark #1c1c1c / RGB 28,28,28)
+  // Dark background for the unfilled portion.
   gfx_r = 28 / 255.0; gfx_g = 28 / 255.0; gfx_b = 28 / 255.0;
   gfx_rect(bx_sw, b_meter_y, bw_sw, b_meter_h);
 
@@ -8427,7 +8450,7 @@ num_lit_r = min(24, max(0, num_lit_r));
 
 s_idx = 0;
 while (s_idx < 24) (
-  seg_y = mtr_top_y + floor((23 - s_idx) * (mtr_bot_y - mtr_top_y - seg_h) / 23.0);
+  seg_y = mtr_bot_y - seg_h - floor(s_idx * (mtr_bot_y - mtr_top_y - seg_h) / 23.0);
   t_seg = s_idx / 23.0;
 
   // Azure gradient: deep dark cyan at bottom (18, 55, 95) up to signature electric cyan (92, 193, 254) at peak
